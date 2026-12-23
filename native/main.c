@@ -209,7 +209,9 @@ static void place_bank(uint64_t id, float x, float y, int w, bool floating, int 
 }
 
 // How tall a titlebar Omarchy's plugin puts on top of a window. It draws them on
-// floating ones, leaving out browsers and overlays, as workspace-modes.lua says.
+// floating ones, leaving out overlays, as workspace-modes.lua says. A browser that
+// draws its own frame gets none either, but Hyprland does not tell which do, and
+// Omarchy sets them to use the system's.
 static float titlebar(json_object *c, bool floating) {
   static float height = -1;
   static double asked;
@@ -228,10 +230,7 @@ static float titlebar(json_object *c, bool floating) {
     if (!strncmp(tag, "pip", 3)) return 0;
     if (!strncmp(tag, "omarchy-titlebar", 16)) tagged = true;
   }
-  static const char *bare_ones[] = { "google-chrome", "chrome", "chromium", "Chrome", "Chromium", "google-chromium", "brave-browser", "Brave-browser",
-    "brave-origin", "microsoft-edge", "Microsoft-edge", "Vivaldi-stable", "helium" };
   const char *class = words(at(c, "class"));
-  for (size_t i = 0; i < sizeof bare_ones / sizeof *bare_ones; i++) if (!strcmp(class, bare_ones[i])) return 0;
   return tagged && strncmp(class, "WebcamOverlay-", 14) ? height : 0;
 }
 

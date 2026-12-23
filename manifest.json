@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.morfilio.snowdrift",
   "name": "Snowdrift",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Andi Cojocaru",
   "description": "Snow that drifts on your windows, breaks off when they move, and follows the weather outside",
   "kinds": ["service"],
