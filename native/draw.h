@@ -270,23 +270,23 @@ static void draw_banks(const Snow *s, bool anew) {
 }
 
 static void draw_lumps(const Debris *d) {
-  static float mesh[LUMPS * (LUMP_WIDTH * 2 + 2)][4];
+  static float mesh[LUMPS * (LUMP_WIDTH * 2 + 4)][4];
   int n = 0;
   for (int i = 0; i < d->lump_count; i++) {
     const Lump *l = &d->lumps[i];
-    float c = cosf(l->angle), z = sinf(l->angle), middle = 0;
-    for (int k = 0; k < l->width; k++) middle += l->deep[k] / l->width / 2;
-    for (int k = 0; k < l->width; k++) {
-      float under = l->loose * l->under[k], x = k + 0.5f - l->width / 2.0f;
+    float c = cosf(l->angle), z = sinf(l->angle), middle = 0, stiff = 1 - smooth(l->loose);
+    for (int k = 0; k < l->width; k++) middle += stiff * l->was[k] / l->width / 2;
+    for (int k = 0; k <= l->width; k++) {
+      float top = lump_top(l, k), low = lump_low(l, k), lean = stiff * (l->lean[0] + (l->lean[1] - l->lean[0]) * k / l->width);
       for (int side = 0; side < 2; side++) {
-        float y = side ? under + 1.5f : -l->deep[k] - 2.5f;
+        float y = side ? low + 2.5f : -top - 2.5f, x = lump_x(l, k) - lean * y;
         float *v = mesh[n++];
         v[0] = l->x + x * c - (y + middle) * z;
         v[1] = l->y - middle + x * z + (y + middle) * c;
-        v[2] = side ? l->deep[k] + under + 1.5f : -2.5f;
-        v[3] = l->deep[k] + under;
+        v[2] = side ? top + low + 2.5f : -2.5f;
+        v[3] = top + low;
         // A doubled vertex at each end keeps the lumps apart in one strip.
-        if ((k == 0 && side == 0) || (k == l->width - 1 && side == 1)) { memcpy(mesh[n], v, sizeof mesh[0]); n++; }
+        if ((k == 0 && side == 0) || (k == l->width && side == 1)) { memcpy(mesh[n], v, sizeof mesh[0]); n++; }
       }
     }
   }
@@ -395,7 +395,7 @@ static void draw_front(const Snow *s, const Debris *d, float scale, bool light, 
     float *f = data[count++];
     f[0] = g->x; f[1] = g->y; f[2] = g->depth;
     f[3] = 1.6f * fminf(1, g->left / g->life * 1.8f);
-    include(loose, g->x, g->y, 6);
+    include(loose, g->x, g->y, DEPTH[g->depth].radius + 4);
   }
   use_flakes(s, scale, light, false);
   put_points(data, count);
