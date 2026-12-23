@@ -78,47 +78,62 @@ static double now(void) {
 
 // ---- Hyprland ---------------------------------------------------------------
 
+// Nothing it says is taken on trust: answers have a size and a time to arrive
+// in, and every number in them is brought within reason.
+#define ANSWER_MOST (1 << 20) // bytes, enough for several hundred windows
+#define ANSWER_TIME 0.2       // seconds, for the whole of it
+#define FARTHEST 32768.0      // pixels, for any place or size on the desktop
+
 static int hyprland(const char *name) {
   struct sockaddr_un a = { .sun_family = AF_UNIX };
   snprintf(a.sun_path, sizeof a.sun_path, "%s/hypr/%s/%s", getenv("XDG_RUNTIME_DIR"), getenv("HYPRLAND_INSTANCE_SIGNATURE"), name);
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  struct timeval limit = { .tv_usec = 200000 };
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+  if (fd < 0) return -1;
+  // Connecting to a full queue waits as long as sending does.
+  struct timeval limit = { .tv_usec = (int)(ANSWER_TIME * 1e6) };
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
   if (connect(fd, (void *)&a, sizeof a) == 0) return fd;
   close(fd);
   return -1;
 }
 
-// The answer lives until the next question; NULL when there was none.
+// The answer lives until the next question; NULL when there was none, or when
+// it was too long or too slow.
 static const char *ask(const char *question) {
-  static char *answer;
-  static size_t room;
+  static char answer[ANSWER_MOST + 1];
+  double until = now() + ANSWER_TIME;
   int fd = hyprland(".socket.sock");
   if (fd < 0) return NULL;
   size_t length = 0;
-  ssize_t got = send(fd, question, strlen(question), MSG_NOSIGNAL);
-  while (got > 0) {
-    if (room < length + 65536) answer = realloc(answer, room = length + 131072);
-    got = recv(fd, answer + length, 65535, 0);
-    if (got > 0) length += got;
+  bool whole = false;
+  if (send(fd, question, strlen(question), MSG_NOSIGNAL) == (ssize_t)strlen(question)) {
+    while (length < ANSWER_MOST) {
+      double left = until - now();
+      struct pollfd ready = { fd, POLLIN };
+      if (left <= 0 || poll(&ready, 1, (int)ceil(left * 1000)) <= 0) break;
+      ssize_t got = recv(fd, answer + length, ANSWER_MOST - length, MSG_DONTWAIT);
+      if (got <= 0) { whole = got == 0; break; }
+      length += got;
+    }
   }
   close(fd);
-  if (got < 0 || !length) return NULL;
   answer[length] = 0;
-  return answer;
+  return whole && length ? answer : NULL;
 }
 
+// Any of these may be asked of something that is missing or of another kind.
 static json_object *at(json_object *o, const char *key) {
   json_object *v = NULL;
-  json_object_object_get_ex(o, key, &v);
+  if (json_object_is_type(o, json_type_object)) json_object_object_get_ex(o, key, &v);
   return v;
 }
-static double number(json_object *o, const char *key) { return json_object_get_double(at(o, key)); }
-static double item(json_object *o, const char *key, int i) { return json_object_get_double(json_object_array_get_idx(at(o, key), i)); }
-static const char *workspace(json_object *o, const char *key) {
-  const char *name = json_object_get_string(at(at(o, key), "name"));
-  return name ? name : "";
-}
+static size_t count_of(json_object *list) { return json_object_is_type(list, json_type_array) ? json_object_array_length(list) : 0; }
+static json_object *nth(json_object *list, size_t i) { return i < count_of(list) ? json_object_array_get_idx(list, i) : NULL; }
+static double within(double v) { return isfinite(v) ? fmax(-FARTHEST, fmin(FARTHEST, v)) : 0; }
+static double number(json_object *o, const char *key) { return within(json_object_get_double(at(o, key))); }
+static double item(json_object *o, const char *key, int i) { return within(json_object_get_double(nth(at(o, key), i))); }
+static const char *words(json_object *o) { return json_object_is_type(o, json_type_string) ? json_object_get_string(o) : ""; }
+static const char *workspace(json_object *o, const char *key) { return words(at(at(o, key), "name")); }
 
 // Whether the pointer is close enough to lying snow to be about to touch it.
 static bool near_snow(float x, float y) {
@@ -169,8 +184,10 @@ static void place_bank(uint64_t id, float x, float y, int w, bool floating, int 
   for (int i = 0; i < snow.bank_count && !b; i++) if (snow.banks[i].window == id) b = &snow.banks[i];
   if (!b) {
     if (snow.bank_count == BANKS) return;
-    b = &snow.banks[snow.bank_count++];
+    b = &snow.banks[snow.bank_count];
     *b = (Bank){ .window = id };
+    if (!bank_shape(b, w)) return;
+    snow.bank_count++;
   }
   b->seen = true;
   b->order = order;
@@ -184,7 +201,7 @@ static void place_bank(uint64_t id, float x, float y, int w, bool floating, int 
     b->alpha = at_once;
   }
   if (!same && dragged) shake(&debris, b, x - b->x, y - b->y);
-  if (b->width != w) bank_shape(b, w);
+  if (b->width != w) bank_shape(b, w); // out of memory, it keeps its old width
   b->x = x; b->y = y; b->shown = true;
 }
 
@@ -197,22 +214,22 @@ static float titlebar(json_object *c, bool floating) {
   if (height < 0 || now() - asked > 60) {
     const char *text = ask("j/getoption plugin:hyprbars:bar_height");
     json_object *option = text ? json_tokener_parse(text) : NULL;
-    height = option ? number(option, "int") : 0;
+    height = option ? clampf(number(option, "int"), 0, 200) : 0;
     json_object_put(option);
     asked = now();
   }
   bool tagged = false;
   json_object *tags = at(c, "tags");
-  for (size_t i = 0; tags && i < json_object_array_length(tags); i++) {
-    const char *tag = json_object_get_string(json_object_array_get_idx(tags, i));
+  for (size_t i = 0; i < count_of(tags); i++) {
+    const char *tag = words(nth(tags, i));
     if (!strncmp(tag, "pip", 3)) return 0;
     if (!strncmp(tag, "omarchy-titlebar", 16)) tagged = true;
   }
   static const char *bare_ones[] = { "google-chrome", "chrome", "chromium", "Chrome", "Chromium", "google-chromium", "brave-browser", "Brave-browser",
     "brave-origin", "microsoft-edge", "Microsoft-edge", "Vivaldi-stable", "helium" };
-  const char *class = json_object_get_string(at(c, "class"));
-  for (size_t i = 0; class && i < sizeof bare_ones / sizeof *bare_ones; i++) if (!strcmp(class, bare_ones[i])) return 0;
-  return tagged && class && strncmp(class, "WebcamOverlay-", 14) ? height : 0;
+  const char *class = words(at(c, "class"));
+  for (size_t i = 0; i < sizeof bare_ones / sizeof *bare_ones; i++) if (!strcmp(class, bare_ones[i])) return 0;
+  return tagged && strncmp(class, "WebcamOverlay-", 14) ? height : 0;
 }
 
 // Marks where each bank lies behind a window further up.
@@ -233,12 +250,11 @@ static void hide_banks(const int *orders) {
 // Whether Hyprland slides or fades from one workspace to the next.
 static bool workspaces_animate(void) {
   const char *text = ask("j/animations");
-  json_object *all = text ? json_tokener_parse(text) : NULL, *list = all ? json_object_array_get_idx(all, 0) : NULL;
+  json_object *all = text ? json_tokener_parse(text) : NULL, *list = all ? nth(all, 0) : NULL;
   bool animated = true;
-  for (size_t i = 0; list && i < json_object_array_length(list); i++) {
-    json_object *a = json_object_array_get_idx(list, i);
-    const char *name = json_object_get_string(at(a, "name"));
-    if (name && !strcmp(name, "workspaces")) animated = json_object_get_boolean(at(a, "enabled"));
+  for (size_t i = 0; i < count_of(list); i++) {
+    json_object *a = nth(list, i);
+    if (!strcmp(words(at(a, "name")), "workspaces")) animated = json_object_get_boolean(at(a, "enabled"));
   }
   json_object_put(all);
   return animated;
@@ -255,13 +271,13 @@ static void read_windows(void) {
   json_object *monitors = text ? json_tokener_parse(text) : NULL, *monitor = NULL;
   text = ask("j/clients");
   json_object *clients = text ? json_tokener_parse(text) : NULL;
-  for (size_t i = 0; monitors && i < json_object_array_length(monitors); i++) {
-    json_object *m = json_object_array_get_idx(monitors, i);
-    if (!strcmp(json_object_get_string(at(m, "name")), wanted)) monitor = m;
+  for (size_t i = 0; i < count_of(monitors); i++) {
+    json_object *m = nth(monitors, i);
+    if (!strcmp(words(at(m, "name")), wanted)) monitor = m;
   }
-  if (monitor && clients) {
+  if (monitor && json_object_is_type(clients, json_type_array)) {
     float s = number(monitor, "scale");
-    if (s > 0 && s != scale) { scale = s; resized = true; }
+    if (s >= 0.25f && s <= 8 && s != scale) { scale = s; resized = true; }
     screen_x = number(monitor, "x");
     screen_y = number(monitor, "y");
     float edge[4];
@@ -282,9 +298,9 @@ static void read_windows(void) {
     fullscreen = false;
     for (int i = 0; i < snow.bank_count; i++) snow.banks[i].seen = false;
     bool open[BANKS] = { 0 };
-    for (size_t i = 0; i < json_object_array_length(clients); i++) {
-      json_object *c = json_object_array_get_idx(clients, i);
-      uint64_t id = strtoull(json_object_get_string(at(c, "address")), NULL, 16);
+    for (size_t i = 0; i < count_of(clients); i++) {
+      json_object *c = nth(clients, i);
+      uint64_t id = strtoull(words(at(c, "address")), NULL, 16);
       for (int b = 0; b < snow.bank_count; b++) if (snow.banks[b].window == id) open[b] = true;
       bool fresh = known_count >= 0;
       for (int k = 0; k < known_count && fresh; k++) fresh = known[k] != id;
@@ -303,7 +319,7 @@ static void read_windows(void) {
       int order = (*special && !strcmp(on, special) ? 20000 : 0) + (floating ? 10000 : 0) + (int)i;
       orders[window_count] = order;
       windows[window_count++] = (Rect){ x, y, x + w, y + h };
-      if (w >= 40) place_bank(id, x, y - 2, (int)w, floating, order, at_once);
+      if (w >= 40) place_bank(id, x, y - 2, (int)fminf(w, WIDEST), floating, order, at_once);
       if (fresh && !fullscreen) poof(&debris, x, y, w, h);
     }
     for (int i = snow.bank_count - 1; i >= 0; i--) {
@@ -335,8 +351,9 @@ static bool drain_events(int fd) {
   static char line[8192];
   static size_t length;
   bool moved = false;
-  ssize_t got;
-  while ((got = recv(fd, line + length, sizeof line - 1 - length, MSG_DONTWAIT)) > 0) {
+  ssize_t got = 1;
+  // The rest of a flood waits for the next frame.
+  for (int reads = 0; reads < 64 && (got = recv(fd, line + length, sizeof line - 1 - length, MSG_DONTWAIT)) > 0; reads++) {
     length += got;
     line[length] = 0;
     char *start = line, *end;
@@ -377,7 +394,8 @@ static const struct wl_registry_listener registry_listener = { global, global_re
 
 static void configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
   zwlr_layer_surface_v1_ack_configure(l, serial);
-  if ((int)w != width || (int)h != height) { width = w; height = h; resized = true; }
+  int across = (int)fmin(w, 16384), down = (int)fmin(h, 16384);
+  if (across != width || down != height) { width = across; height = down; resized = true; }
 }
 static void layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { closed = true; }
 static const struct zwlr_layer_surface_v1_listener layer_listener = { configure, layer_closed };
@@ -586,7 +604,7 @@ int main(int argc, char **argv) {
       const char *answer = ask("cursorpos");
       int x, y;
       if (answer && sscanf(answer, "%d, %d", &x, &y) == 2) {
-        float nx = x - screen_x, ny = y - screen_y;
+        float nx = within(x) - screen_x, ny = within(y) - screen_y;
         if (nx != pointer_x || ny != pointer_y) {
           // After a rest there is no telling when the pointer set off.
           bool inside = nx >= 0 && ny >= 0 && nx < width && ny < height;

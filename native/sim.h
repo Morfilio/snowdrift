@@ -127,6 +127,7 @@ static void air_step(Air *a) {
 // ---- banks: snow along each window's top edge, a column per pixel -----------
 
 #define BANKS 64
+#define WIDEST 8192 // columns in a bank; the snow on a wider window ends there
 #define SETTLE 4.0f
 
 typedef struct {
@@ -167,11 +168,18 @@ static void bank_free(Bank *b) { free(b->depth); free(b->share); free(b->under);
 
 // Drifts of its own for every window: deeper in the corners, bare in places,
 // with clumps leaning out over the edge where there is enough to hold them.
-static void bank_shape(Bank *b, int width) {
+// Without the memory for it the bank stays as it was, and this returns false.
+static bool bank_shape(Bank *b, int width) {
+  if (width < 1 || width > WIDEST) return false;
   uint32_t seed = (uint32_t)(b->window >> 4) * 2654435761u | 1u;
   for (int i = 0; i < 4; i++) next_random(&seed);
   float *depth = calloc(width, sizeof(float)), *share = calloc(width, sizeof(float));
   float *under = calloc(width, sizeof(float)), *bare = calloc(width, sizeof(float));
+  uint8_t *hidden = calloc(width, 1);
+  if (!depth || !share || !under || !bare || !hidden) {
+    free(depth); free(share); free(under); free(bare); free(hidden);
+    return false;
+  }
   // A resized window keeps its snow, stretched along the new edge.
   if (b->share)
     for (int i = 0; i < width; i++) share[i] = b->share[(int)((int64_t)i * b->width / width)];
@@ -199,8 +207,8 @@ static void bank_shape(Bank *b, int width) {
   for (int i = 0; i < width; i++) under[i] = fmaxf(under[i], 1.2f * smooth((depth[i] - 1) / 4));
   free(bare);
   bank_free(b);
-  b->depth = depth; b->share = share; b->under = under; b->width = width;
-  b->hidden = calloc(width, 1);
+  b->depth = depth; b->share = share; b->under = under; b->hidden = hidden; b->width = width;
+  return true;
 }
 
 static void bank_settle(Bank *b) {

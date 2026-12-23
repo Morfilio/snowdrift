@@ -235,8 +235,8 @@ static int tile_rects(const Tiles *a, const Tiles *b, Rect *to, int room) {
 
 // The banks change slowly, so they are kept as they were until asked for anew.
 static void draw_banks(const Snow *s, bool anew) {
-  static float (*strips)[4];
-  static int room, count, first[BANKS], length[BANKS];
+  static float strips[BANKS * WIDEST * 2][4];
+  static int count, first[BANKS], length[BANKS];
   static float alpha[BANKS], when;
   glBindBuffer(GL_ARRAY_BUFFER, bank_buffer);
   glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, 0);
@@ -247,7 +247,6 @@ static void draw_banks(const Snow *s, bool anew) {
     for (int n = 0; n < s->bank_count; n++) {
       const Bank *b = &s->banks[n];
       if (b->alpha <= 0) continue;
-      if (room < end + b->width * 2) strips = realloc(strips, sizeof *strips * (room = (end + b->width * 2) * 2));
       first[count] = end; length[count] = b->width * 2; alpha[count++] = b->alpha;
       for (int i = 0; i < b->width; i++) {
         float deep = b->hidden[i] ? 0 : bank_height(b, i), hang = b->hidden[i] ? 0 : bank_hang(b, i);
