@@ -179,13 +179,15 @@ static void find_open_area(void) {
   }
 }
 
-static void place_bank(uint64_t id, float x, float y, int w, bool floating, int order, bool at_once) {
+static void place_bank(uint64_t id, float x, float y, int w, bool floating, int order, bool at_once, bool fresh) {
+  static double started;
+  if (!started) started = now();
   Bank *b = NULL;
   for (int i = 0; i < snow.bank_count && !b; i++) if (snow.banks[i].window == id) b = &snow.banks[i];
   if (!b) {
     if (snow.bank_count == BANKS) return;
     b = &snow.banks[snow.bank_count];
-    *b = (Bank){ .window = id };
+    *b = (Bank){ .window = id, .gone = fresh ? now() : started };
     if (!bank_shape(b, w)) return;
     snow.bank_count++;
   }
@@ -202,6 +204,7 @@ static void place_bank(uint64_t id, float x, float y, int w, bool floating, int 
   }
   if (!same && dragged) shake(&debris, b, x - b->x, y - b->y);
   if (b->width != w) bank_shape(b, w); // out of memory, it keeps its old width
+  if (!b->shown) bank_catch_up(b, now() - b->gone);
   b->x = x; b->y = y; b->shown = true;
 }
 
@@ -319,7 +322,7 @@ static void read_windows(void) {
       int order = (*special && !strcmp(on, special) ? 20000 : 0) + (floating ? 10000 : 0) + (int)i;
       orders[window_count] = order;
       windows[window_count++] = (Rect){ x, y, x + w, y + h };
-      if (w >= 40) place_bank(id, x, y - 2, (int)fminf(w, WIDEST), floating, order, at_once);
+      if (w >= 40) place_bank(id, x, y - 2, (int)fminf(w, WIDEST), floating, order, at_once, fresh);
       if (fresh && !fullscreen) poof(&debris, x, y, w, h);
     }
     for (int i = snow.bank_count - 1; i >= 0; i--) {
@@ -327,6 +330,7 @@ static void read_windows(void) {
       if (!b->seen) {
         // Its window went away, so the snow on it comes down.
         if (b->shown && b->alpha > 0.5f && !fullscreen) shatter(&debris, b);
+        if (b->shown) b->gone = now();
         b->shown = false;
         b->alpha = 0;
       }

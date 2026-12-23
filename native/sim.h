@@ -140,6 +140,7 @@ typedef struct {
   int order;            // of its window, from the bottom up
   float deepest;
   double ready;        // when the window has finished moving
+  double gone;         // since when it has been out of sight
   float alpha;
   bool shown, seen;
 } Bank;
@@ -218,6 +219,12 @@ static void bank_settle(Bank *b) {
     b->share[i] = fminf(1, own + t * (before + after - 2 * own));
     before = own;
   }
+}
+
+// What fell on it in the seconds nobody was looking.
+static void bank_catch_up(Bank *b, float seconds) {
+  float fallen = 0.85f * (1 - expf(-fmaxf(0, seconds) / 30));
+  for (int i = 0; i < b->width; i++) b->share[i] += (1 - b->share[i]) * fallen;
 }
 
 static float flake_snow(float radius) { return 1.2f * (float)M_PI * radius * radius; }
@@ -315,7 +322,11 @@ static bool snow_lands(Snow *s, float x, float y0, float y1, float radius) {
     float top = b->y - b->depth[at] * b->share[at];
     if (y0 >= top || y1 < top) continue;
     if (rnd() >= 0.5f) return false;
-    float spread = fmaxf(1, radius * 2), peak = flake_snow(radius) / (spread * sqrtf(2 * (float)M_PI)) / b->deepest;
+    // It counts for more than its size, the more so on a bare edge and in light
+    // snow, or drifts would take minutes to show. That goes into its reach, not
+    // its height, so no single flake makes a bump.
+    float spread = fmaxf(1, radius * 2), peak = fminf(1.8f, flake_snow(radius) / (spread * sqrtf(2 * (float)M_PI))) / b->deepest;
+    spread *= (1 + 3 * (1 - b->share[at])) / fminf(1, s->amount);
     int reach = (int)ceilf(spread * 3);
     for (int i = at - reach; i <= at + reach; i++)
       if (i >= 0 && i < b->width)
