@@ -12,6 +12,7 @@ Item {
   property var manifest: null
 
   readonly property bool light: Color.background.hslLightness > 0.5
+  property bool configured: false
   property bool followWeather: true
   property string outside: "0.65 0"
   readonly property string weather: followWeather ? outside : "1 0"
@@ -32,6 +33,7 @@ Item {
       var entries = JSON.parse(config.text()).plugins || []
       var mine = entries.filter(function(entry) { return entry && entry.id === "io.github.morfilio.snowdrift" })[0]
       followWeather = !mine || mine.weather !== false
+      configured = true
     } catch (error) {
       // Half-written; the next change brings the whole file.
     }
@@ -50,7 +52,7 @@ Item {
   }
   Timer {
     interval: 15 * 60 * 1000
-    running: root.followWeather
+    running: root.configured && root.followWeather
     repeat: true
     triggeredOnStart: true
     onTriggered: forecast.running = true
