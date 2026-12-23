@@ -12,11 +12,14 @@
 #define _GNU_SOURCE
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <json-c/json.h>
+#include <limits.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -208,10 +211,52 @@ static void place_bank(uint64_t id, float x, float y, int w, bool floating, int 
   b->x = x; b->y = y; b->shown = true;
 }
 
+// Whether a browser with these settings draws its own frame, which it does unless
+// told to use the system's. The text searched for can't be part of a string in
+// there, where its quotes would be escaped.
+static bool own_frame_in(const char *path) {
+  static char text[4 << 20];
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  struct stat about;
+  if (fd < 0) return true;
+  size_t size = 0;
+  if (!fstat(fd, &about) && S_ISREG(about.st_mode))
+    for (ssize_t n; size < sizeof text && (n = read(fd, text + size, sizeof text - size)) > 0;) size += n;
+  close(fd);
+  static const char system[] = "\"custom_chrome_frame\":false";
+  return !memmem(text, size, system, sizeof system - 1);
+}
+
+// Whether a Chromium browser draws its own frame, which Hyprland does not tell.
+// Its settings do, and they lie beside the history each open profile holds open.
+// Set to use the system's, it drops the frame only from windows opened after that.
+static bool frames_itself(uint64_t window, int pid) {
+  static struct { uint64_t window; bool own; double asked; } known[32];
+  static int next;
+  int k = 0;
+  while (k < 32 && known[k].window != window) k++;
+  if (k < 32 && (known[k].own || now() - known[k].asked < 5)) return known[k].own;
+  if (k == 32) { k = next; next = (next + 1) % 32; }
+  char path[PATH_MAX + 32], file[PATH_MAX];
+  snprintf(path, sizeof path, "/proc/%d/fd", pid);
+  int own_ones = 0, others = 0;
+  DIR *files = pid > 0 ? opendir(path) : NULL;
+  for (struct dirent *e; files && own_ones + others < 8 && (e = readdir(files));) {
+    ssize_t n = readlinkat(dirfd(files), e->d_name, file, sizeof file - 1);
+    if (n < 9 || memcmp(file + n - 8, "/History", 8)) continue;
+    snprintf(path, sizeof path, "%.*s/Preferences", (int)n - 8, file);
+    *(own_frame_in(path) ? &own_ones : &others) += 1;
+  }
+  if (files) closedir(files);
+  known[k].window = window;
+  known[k].own = own_ones > 0 && !others;
+  known[k].asked = now() - (own_ones + others ? 0 : 4); // still starting, so look again soon
+  return known[k].own;
+}
+
 // How tall a titlebar Omarchy's plugin puts on top of a window. It draws them on
-// floating ones, leaving out overlays, as workspace-modes.lua says. A browser that
-// draws its own frame gets none either, but Hyprland does not tell which do, and
-// Omarchy sets them to use the system's.
+// floating ones, leaving out overlays and browsers that draw their own frame, as
+// workspace-modes.lua says.
 static float titlebar(json_object *c, bool floating) {
   static float height = -1;
   static double asked;
@@ -223,15 +268,17 @@ static float titlebar(json_object *c, bool floating) {
     json_object_put(option);
     asked = now();
   }
-  bool tagged = false;
+  bool tagged = false, browser = false;
   json_object *tags = at(c, "tags");
   for (size_t i = 0; i < count_of(tags); i++) {
     const char *tag = words(nth(tags, i));
     if (!strncmp(tag, "pip", 3)) return 0;
     if (!strncmp(tag, "omarchy-titlebar", 16)) tagged = true;
+    if (!strncmp(tag, "chromium-based-browser", 22)) browser = true;
   }
   const char *class = words(at(c, "class"));
-  return tagged && strncmp(class, "WebcamOverlay-", 14) ? height : 0;
+  if (!tagged || !strncmp(class, "WebcamOverlay-", 14)) return 0;
+  return browser && frames_itself(strtoull(words(at(c, "address")), NULL, 16), json_object_get_int(at(c, "pid"))) ? 0 : height;
 }
 
 // Marks where each bank lies behind a window further up.
