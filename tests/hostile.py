@@ -90,7 +90,9 @@ def run(name, changes, results):
         os.makedirs(home + "/hypr/x")
         serve(home + "/hypr/x/.socket.sock", {**GOOD, **changes})
         flood(home + "/hypr/x/.socket2.sock")
-        env = {**os.environ, "XDG_RUNTIME_DIR": home, "WAYLAND_DISPLAY": display, "HYPRLAND_INSTANCE_SIGNATURE": "x"}
+        env = {**os.environ, "XDG_RUNTIME_DIR": home, "WAYLAND_DISPLAY": display, "HYPRLAND_INSTANCE_SIGNATURE": "x",
+               # Compiled shaders come out of a cache or not, which is 50 MB apart.
+               "__GL_SHADER_DISK_CACHE": "0", "MESA_SHADER_CACHE_DISABLE": "true"}
         p = subprocess.Popen([snow, output], stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         heap, end = 0, time.time() + SECONDS
         while time.time() < end and p.poll() is None:
