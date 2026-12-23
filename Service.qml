@@ -1,7 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import qs.Commons
+import qs.Commons as Commons
 
 // The native program in native/ does all the drawing. This starts one per
 // screen and tells it about the theme and the weather.
@@ -11,7 +11,7 @@ Item {
   property var shell: null
   property var manifest: null
 
-  readonly property bool light: Color.background.hslLightness > 0.5
+  readonly property bool light: Commons.Color.background.hslLightness > 0.5
   property bool configured: false
   property bool followWeather: true
   property string outside: "0.65 0"
@@ -72,7 +72,7 @@ Item {
 
       required property var modelData
 
-      running: !Style.reduceMotion
+      running: !Commons.Style.reduceMotion
       stdinEnabled: true
       command: [root.local("start.sh"), modelData.name]
       onStarted: { tellTheme(); tellWeather() }
